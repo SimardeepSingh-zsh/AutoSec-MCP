@@ -12,6 +12,24 @@ if (!githubToken || !repo || !dependency || !targetVersion) {
   console.error("Missing env: GITHUB_TOKEN, TARGET_REPO, DEP_NAME, TARGET_VERSION");
   process.exit(1);
 }
+// These values end up in API paths, branch names and package.json, so only
+// accept the shapes we expect.
+if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo)) {
+  console.error("TARGET_REPO must look like owner/name");
+  process.exit(1);
+}
+if (!/^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]{0,213}$/.test(dependency)) {
+  console.error("DEP_NAME is not a valid npm package name");
+  process.exit(1);
+}
+if (!/^[0-9A-Za-z.+~^<>=-]{1,64}$/.test(targetVersion)) {
+  console.error("TARGET_VERSION is not a valid version or range");
+  process.exit(1);
+}
+if (!/^[A-Za-z0-9._/-]{1,100}$/.test(baseBranch)) {
+  console.error("BASE_BRANCH contains unexpected characters");
+  process.exit(1);
+}
 
 function ghRequest(method, path, body) {
   const data = body ? JSON.stringify(body) : null;
@@ -57,13 +75,22 @@ function ghRequest(method, path, body) {
   const baseSha = ref.body.object.sha;
 
   // 2. Create new branch
-  await ghRequest("POST", `/repos/${repo}/git/refs`, {
+  const created = await ghRequest("POST", `/repos/${repo}/git/refs`, {
     ref: `refs/heads/${branchName}`,
     sha: baseSha,
   });
+  if (created.status >= 300 && created.status !== 422) {
+    // 422 means the branch already exists; reuse it.
+    console.error("Failed to create branch:", created.body);
+    process.exit(2);
+  }
 
   // 3. Create or update package.json patch (naive demo)
-  const pkg = await ghRequest("GET", `/repos/${repo}/contents/package.json?ref=${baseBranch}`);
+  const pkg = await ghRequest("GET", `/repos/${repo}/contents/package.json?ref=${encodeURIComponent(baseBranch)}`);
+  if (pkg.status >= 300 || !pkg.body.content) {
+    console.error("Failed to read package.json:", pkg.body);
+    process.exit(2);
+  }
   const content = Buffer.from(pkg.body.content, "base64").toString("utf8");
   const json = JSON.parse(content);
   if (json.dependencies && json.dependencies[dependency]) {
@@ -74,14 +101,18 @@ function ghRequest(method, path, body) {
     console.error("Dependency not found in package.json");
     process.exit(3);
   }
-  const newContent = Buffer.from(JSON.stringify(json, null, 2)).toString("base64");
+  const newContent = Buffer.from(`${JSON.stringify(json, null, 2)}\n`).toString("base64");
 
-  await ghRequest("PUT", `/repos/${repo}/contents/package.json`, {
+  const updated = await ghRequest("PUT", `/repos/${repo}/contents/package.json`, {
     message: `chore(security): bump ${dependency} to ${targetVersion}`,
     content: newContent,
     branch: branchName,
     sha: pkg.body.sha,
   });
+  if (updated.status >= 300) {
+    console.error("Failed to update package.json:", updated.body);
+    process.exit(2);
+  }
 
   // 4. Open PR
   const pr = await ghRequest("POST", `/repos/${repo}/pulls`, {
