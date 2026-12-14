@@ -31,6 +31,8 @@ git clone https://github.com/SimardeepSingh-zsh/AutoSec-MCP.git
 cd AutoSec-MCP
 cp examples/.env.example .env
 # Fill in secrets in .env (GitHub token, Snyk token, Slack webhook, etc.)
+# MCP_API_KEY protects the MCP server's actions; generate it with:
+openssl rand -hex 32
 ```
 
 ### 2. Launch the Stack
@@ -43,6 +45,8 @@ This starts:
 - n8n workflow engine  
 - PostgreSQL database for n8n  
 - A sample MCP server with GitHub integration
+
+Both n8n (5678) and the MCP server (8090) are published on `127.0.0.1` only. Open n8n right away and create the owner account: n8n 1.x has no basic auth, and the first visitor becomes the owner.
 
 ### 3. Import Workflows into n8n
 
@@ -64,7 +68,7 @@ node scripts/snyk_scan_trigger.js --path . --minSeverity=high
 ### 1. Start the Stack
 
 ```bash
-docker compose up
+docker compose -f examples/docker-compose.yml --env-file .env up --build
 ```
 
 ### 2. Import and Publish Workflows in n8n
@@ -74,7 +78,7 @@ docker compose up
 
 ### 3. Run a Scan Manually or via CI
 
-- Use the CLI script or GitHub Action to trigger a Snyk scan  
+- Use the CLI script or the example GitHub Action (`workflows/snyk-to-n8n.yml`, copy it to `.github/workflows/`) to trigger a Snyk scan  
 - Post results to the n8n webhook
 
 ### 4. Observe Results
@@ -89,7 +93,8 @@ docker compose up
 ## 🛡 Production Deployment Tips
 
 - Run n8n behind HTTPS and authentication  
-- Host MCP server behind an API gateway with mTLS or token-based auth  
+- Host MCP server behind an API gateway with mTLS; it already requires `MCP_API_KEY` and only calls allow-listed repos and webhook URLs  
+- Enable Header Auth on the n8n webhook nodes before exposing n8n beyond localhost  
 - Use fine-grained GitHub tokens scoped to specific repos  
 - Integrate Snyk scans into your CI pipeline and post results to n8n  
 - Keep auto-remediation behind manual approval until trust is established
@@ -104,7 +109,7 @@ docker compose up
 | `scripts/`        | CLI tools to trigger scans and remediation        |
 | `workflows/`      | Importable n8n workflow JSON files                |
 | `examples/`       | Docker Compose setup and sample MCP server        |
-| `.env.example`    | Template for environment variables                |
+| `examples/.env.example` | Template for environment variables          |
 | `LICENSE`         | MIT license for open use                          |
 | `README.md`       | This file — your guide to the repo                |
 
