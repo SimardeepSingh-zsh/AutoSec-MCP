@@ -1,10 +1,9 @@
-version: "3.9"
 services:
   postgres:
     image: postgres:15
     environment:
       - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       - POSTGRES_DB=${POSTGRES_DB}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -15,7 +14,10 @@ services:
       retries: 10
 
   n8n:
-    image: n8nio/n8n:1.61.0
+    # 1.x maintenance line with the 2025-2026 security fixes (1.61.0 had
+    # several critical RCE advisories). Check https://github.com/n8n-io/n8n/releases
+    # and keep this pinned to the newest patch.
+    image: n8nio/n8n:1.123.107
     environment:
       - DB_TYPE=postgresdb
       - DB_POSTGRESDB_HOST=postgres
@@ -23,17 +25,25 @@ services:
       - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
       - DB_POSTGRESDB_USER=${POSTGRES_USER}
       - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
-      - N8N_BASIC_AUTH_ACTIVE=${N8N_BASIC_AUTH_ACTIVE}
-      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER}
-      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD}
+      # n8n 1.x removed basic auth. The first person to open the editor creates
+      # the owner account, so do that right after the first start.
       - N8N_HOST=${N8N_HOST}
       - N8N_PORT=${N8N_PORT}
       - N8N_PROTOCOL=${N8N_PROTOCOL}
       - WEBHOOK_URL=${N8N_PROTOCOL}://${N8N_HOST}:${N8N_PORT}
       - GENERIC_TIMEZONE=UTC
+      # Only acceptable because the editor is published on 127.0.0.1 over plain
+      # HTTP. Remove this line when you put n8n behind HTTPS.
       - N8N_SECURE_COOKIE=false
+      # Values the workflows read through $env.
+      - MCP_SERVER_URL=http://mcp-server:8090
+      - MCP_API_KEY=${MCP_API_KEY:?set MCP_API_KEY in .env}
+      - TARGET_REPO=${TARGET_REPO}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - N8N_REMEDIATION_WEBHOOK=http://n8n:5678/webhook/remediation/webhook
+      - N8N_LOCAL_EXEC_WEBHOOK=http://n8n:5678/webhook/remediation/webhook
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,11 +52,16 @@ services:
     build:
       context: ./mcp-server
     environment:
+      - HOST=0.0.0.0
       - PORT=8090
+      - MCP_API_KEY=${MCP_API_KEY:?set MCP_API_KEY in .env}
       - GITHUB_TOKEN=${GITHUB_TOKEN}
       - TARGET_REPO=${TARGET_REPO}
+      - ALLOWED_REPOS=${ALLOWED_REPOS:-}
+      # The server will only POST to URLs under these prefixes.
+      - ALLOWED_WEBHOOK_PREFIXES=http://n8n:5678/webhook/
     ports:
-      - "8090:8090"
+      - "127.0.0.1:8090:8090"
     depends_on:
       - n8n
 

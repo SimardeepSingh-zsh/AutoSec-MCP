@@ -1,0 +1,11 @@
+# Dependencies
+node_modules/
+
+# Local secrets: copy examples/.env.example to .env and keep it out of git
+.env
+.env.*
+!.env.example
+
+# Logs and scan output
+*.log
+snyk-*.json
