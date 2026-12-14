@@ -1,22 +1,30 @@
+# Example GitHub Actions workflow. Copy it to .github/workflows/ in the repo
+# you want to scan and add the SNYK_TOKEN and N8N_SNYK_WEBHOOK_URL secrets.
 name: Snyk Scan and Trigger n8n
 on:
   push:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+permissions:
+  contents: read
 jobs:
   snyk-scan:
     runs-on: ubuntu-latest
+    # Secrets are not available to pull requests from forks; skip instead of failing.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - name: Install Snyk
         run: npm install -g snyk
       - name: Run Snyk and post to n8n
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
           N8N_SNYK_WEBHOOK_URL: ${{ secrets.N8N_SNYK_WEBHOOK_URL }}
+          REPO_NAME: ${{ github.repository }}
+          GIT_COMMIT: ${{ github.sha }}
         run: node scripts/snyk_scan_trigger.js --path . --minSeverity=high
