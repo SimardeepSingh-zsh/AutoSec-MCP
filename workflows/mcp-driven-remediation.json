@@ -1,0 +1,141 @@
+{
+  "name": "MCP-driven remediation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "remediation/webhook",
+        "options": {}
+      },
+      "id": "Webhook_Remediation",
+      "name": "Remediation Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json.body || {};\nconst issues = Array.isArray(payload.issues) ? payload.issues : [];\nconst candidates = issues\n  .filter(i => (i.ecosystem || 'npm') === 'npm' && i.package && i.remediation && i.remediation.fixedIn)\n  .map(i => ({ dep: i.package, version: Array.isArray(i.remediation.fixedIn) ? i.remediation.fixedIn[0] : i.remediation.fixedIn }));\nreturn candidates.map(c => ({ json: c }));"
+      },
+      "id": "Function_Select",
+      "name": "Select Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only packages on this allowlist are ever auto-remediated.\nconst allowlist = ['lodash', 'express'];\nreturn $input.all().filter(i => allowlist.includes(i.json.dep));"
+      },
+      "id": "Policy_Engine",
+      "name": "Policy Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MCP_SERVER_URL }}/action/createGithubIssue",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MCP_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ repo: $env.TARGET_REPO, title: `Consider bumping ${$json.dep} to ${$json.version}`, body: 'Automated recommendation. Please review.' }) }}",
+        "options": {}
+      },
+      "id": "MCP_Open_Issue",
+      "name": "Open Tracking Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        860,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MCP_SERVER_URL }}/action/triggerN8nWebhook",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MCP_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ url: $env.N8N_LOCAL_EXEC_WEBHOOK, payload: { op: 'run-auto-remediation', dep: $json.dep, version: $json.version } }) }}",
+        "options": {}
+      },
+      "id": "MCP_Chain",
+      "name": "Chain Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        860,
+        280
+      ]
+    }
+  ],
+  "connections": {
+    "Remediation Webhook": {
+      "main": [
+        [
+          {
+            "node": "Select Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Candidates": {
+      "main": [
+        [
+          {
+            "node": "Policy Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Policy Engine": {
+      "main": [
+        [
+          {
+            "node": "Open Tracking Issue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Chain Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

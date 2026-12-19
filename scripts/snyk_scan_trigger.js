@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /* eslint-disable no-console */
-const { execSync } = require("child_process");
-const { argv } = require("process");
+const { spawnSync } = require("child_process");
 const http = require("http");
 const https = require("https");
-const url = require("url");
 
+// Supports both "--name value" and "--name=value".
 function getArg(name, def) {
-  const idx = argv.findIndex(a => a === `--${name}`);
-  if (idx >= 0 && argv[idx + 1]) return argv[idx + 1];
+  const prefix = `--${name}=`;
+  for (let i = 2; i < process.argv.length; i++) {
+    const arg = process.argv[i];
+    if (arg.startsWith(prefix)) return arg.slice(prefix.length);
+    if (arg === `--${name}` && process.argv[i + 1]) return process.argv[i + 1];
+  }
   return def;
 }
 
@@ -25,27 +28,32 @@ if (!snykToken) {
   console.error("SNYK_TOKEN not set.");
   process.exit(1);
 }
+// The path is passed as an argument (no shell on Linux/macOS); this check also
+// keeps it safe on Windows, where npx has to be started through a shell.
+if (!/^[\w./\\:-]+$/.test(scanPath) || scanPath.startsWith("-")) {
+  console.error(`Refusing unusual scan path: ${scanPath}`);
+  process.exit(1);
+}
 
 function postJSON(webhookUrl, payload) {
-  const u = url.parse(webhookUrl);
+  const u = new URL(webhookUrl);
   const lib = u.protocol === "https:" ? https : http;
   const data = JSON.stringify(payload);
   const opts = {
-    hostname: u.hostname,
-    port: u.port || (u.protocol === "https:" ? 443 : 80),
-    path: u.path,
     method: "POST",
+    timeout: 30000,
     headers: {
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(data),
     },
   };
   return new Promise((resolve, reject) => {
-    const req = lib.request(opts, res => {
+    const req = lib.request(u, opts, (res) => {
       let body = "";
-      res.on("data", d => (body += d.toString()));
+      res.on("data", (d) => (body += d.toString()));
       res.on("end", () => resolve({ status: res.statusCode, body }));
     });
+    req.on("timeout", () => req.destroy(new Error("webhook request timed out")));
     req.on("error", reject);
     req.write(data);
     req.end();
@@ -60,36 +68,44 @@ function normalizeIssue(i) {
   return {
     id: i.id || i.issueId || i.ruleId,
     title: i.title || i.message,
-    package: i.package || i.pkgName,
+    package: i.package || i.packageName || i.pkgName,
     version: i.version || i.pkgVersion,
     severity: (i.severity || "unknown").toLowerCase(),
     path: i.from || i.path || [],
     cvssScore: i.cvssScore || i.cvss || null,
     identifiers: i.identifiers || { cve: i.cve ? [i.cve] : [] },
     remediation: i.fixedIn ? { fixedIn: i.fixedIn } : i.remediation || null,
-    ecosystem: i.ecosystem || "npm",
+    ecosystem: i.ecosystem || i.packageManager || "npm",
     file: i.file || i.location || null,
   };
 }
 
 function parseSnykJson(raw) {
-  // Snyk CLI JSON may include `vulnerabilities` or `issues`.
-  const obj = JSON.parse(raw);
-  const issues = obj.vulnerabilities || obj.issues || [];
-  return issues.map(normalizeIssue);
+  // Snyk CLI JSON may include `vulnerabilities` or `issues`; multi-project
+  // scans return an array of results.
+  const parsed = JSON.parse(raw);
+  const results = Array.isArray(parsed) ? parsed : [parsed];
+  return results.flatMap((obj) => (obj.vulnerabilities || obj.issues || []).map(normalizeIssue));
 }
 
 (async () => {
   try {
     console.log("[+] Running Snyk scan...");
-    const out = execSync(`npx snyk test ${scanPath} --json`, {
+    const npx = process.platform === "win32" ? "npx.cmd" : "npx";
+    const scan = spawnSync(npx, ["snyk", "test", scanPath, "--json"], {
       env: { ...process.env, SNYK_TOKEN: snykToken },
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 10 * 1024 * 1024,
-    }).toString();
+      encoding: "utf8",
+      maxBuffer: 50 * 1024 * 1024,
+      shell: process.platform === "win32",
+    });
+    // snyk test exits 0 when clean and 1 when it found vulnerabilities; anything
+    // else is a real failure.
+    if (scan.error || (scan.status !== 0 && scan.status !== 1)) {
+      throw new Error(`snyk exited with ${scan.status}: ${scan.error || (scan.stderr || "").slice(0, 500)}`);
+    }
 
-    const allIssues = parseSnykJson(out);
-    const filtered = allIssues.filter(i => severityRank(i.severity) >= severityRank(minSeverity));
+    const allIssues = parseSnykJson(scan.stdout);
+    const filtered = allIssues.filter((i) => severityRank(i.severity) >= severityRank(minSeverity));
 
     const payload = {
       source: "snyk",

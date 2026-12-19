@@ -3,33 +3,40 @@
   "nodes": [
     {
       "parameters": {
+        "httpMethod": "POST",
         "path": "snyk/webhook",
-        "options": { "responseCode": 200 }
+        "options": {}
       },
       "id": "Webhook_Entry",
       "name": "Snyk Webhook",
       "type": "n8n-nodes-base.webhook",
-      "typeVersion": 1,
-      "position": [260, 240]
+      "typeVersion": 2,
+      "position": [
+        260,
+        240
+      ]
     },
     {
       "parameters": {
-        "functionCode": "const payload = items[0].json;\nconst issues = payload.issues || [];\nconst critical = issues.filter(i => (i.severity||'').toLowerCase()==='critical');\nconst high = issues.filter(i => (i.severity||'').toLowerCase()==='high');\nreturn [{ json: { meta: payload, counts: { critical: critical.length, high: high.length }, critical, high } }];"
+        "jsCode": "// The webhook node puts the POSTed JSON under `body`.\nconst payload = $input.first().json.body || {};\nconst issues = Array.isArray(payload.issues) ? payload.issues : [];\nconst bySeverity = (s) => issues.filter(i => String(i.severity || '').toLowerCase() === s);\nconst critical = bySeverity('critical');\nconst high = bySeverity('high');\nconst meta = { repo: payload.repo || null, commit: payload.commit || null, timestamp: payload.timestamp || new Date().toISOString() };\nreturn [{ json: { meta, counts: { critical: critical.length, high: high.length }, critical, high } }];"
       },
       "id": "Function_Parse",
       "name": "Parse & Split",
-      "type": "n8n-nodes-base.function",
+      "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [520, 240]
+      "position": [
+        520,
+        240
+      ]
     },
     {
       "parameters": {
         "conditions": {
-          "string": [
+          "number": [
             {
-              "value1": "{{$json.counts.critical}}",
+              "value1": "={{ $json.counts.critical }}",
               "operation": "larger",
-              "value2": "0"
+              "value2": 0
             }
           ]
         }
@@ -37,83 +44,187 @@
       "id": "IF_Critical",
       "name": "Any Critical?",
       "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [760, 160]
+      "typeVersion": 1,
+      "position": [
+        760,
+        100
+      ]
     },
     {
       "parameters": {
-        "requestMethod": "POST",
-        "url": "={{$json.meta.repo ? $json.meta.repo : ''}}",
-        "jsonParameters": true,
-        "options": {},
-        "bodyParametersJson": "={ \"text\": `Snyk findings: Critical ${$json.counts.critical}, High ${$json.counts.high} in ${$json.meta.repo||'local'} (${new Date($json.meta.timestamp).toISOString()})` }"
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.counts.high }}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "IF_High",
+      "name": "Any High?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: `Snyk findings: Critical ${$json.counts.critical}, High ${$json.counts.high} in ${$json.meta.repo || 'local'} (${$json.meta.timestamp})` }) }}",
+        "options": {}
       },
       "id": "Slack_Notify",
       "name": "Slack Notify",
       "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 3,
-      "position": [760, 320],
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        250
+      ],
       "notesInFlow": true,
-      "notes": "Point this to your Slack Incoming Webhook URL via credentials"
+      "notes": "Posts to the Slack incoming webhook in SLACK_WEBHOOK_URL"
     },
     {
       "parameters": {
-        "requestMethod": "POST",
-        "url": "={{$env.MCP_SERVER_URL}}/action/createGithubIssue",
-        "jsonParameters": true,
-        "options": {},
-        "bodyParametersJson": "={ \"repo\": $env.TARGET_REPO, \"title\": `Critical vulnerabilities detected`, \"body\": `Automatically logged by n8n. Found ${$json.counts.critical} critical issues.\\n\\nSample:\\n\\n${JSON.stringify($json.critical.slice(0,3), null, 2)}` }"
+        "method": "POST",
+        "url": "={{ $env.MCP_SERVER_URL }}/action/createGithubIssue",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MCP_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ repo: $env.TARGET_REPO, title: 'Critical vulnerabilities detected', body: `Automatically logged by n8n. Found ${$json.counts.critical} critical issues.\\n\\nSample:\\n\\n${JSON.stringify($json.critical.slice(0, 3), null, 2)}` }) }}",
+        "options": {}
       },
       "id": "MCP_Create_Issue",
       "name": "MCP Create Issue",
       "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 3,
-      "position": [1000, 120]
-    },
-    {
-      "parameters": {
-        "requestMethod": "POST",
-        "url": "={{$env.MCP_SERVER_URL}}/action/triggerN8nWebhook",
-        "jsonParameters": true,
-        "options": {},
-        "bodyParametersJson": "={ \"url\": $env.N8N_REMEDIATION_WEBHOOK, \"payload\": { \"type\": \"remediate-highs\", \"issues\": $json.high.slice(0,5), \"repo\": $json.meta.repo } }"
-      },
-      "id": "MCP_Trigger_Remediation",
-      "name": "MCP Trigger Remediation",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 3,
-      "position": [1000, 220]
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        40
+      ]
     },
     {
       "parameters": {
         "authentication": "predefinedCredentialType",
         "projectKey": "SEC",
-        "summary": "Critical vulnerability detected in {{$json.meta.repo}}",
-        "description": "Found {{$json.counts.critical}} critical issues. Sample:\n\n{{JSON.stringify($json.critical.slice(0,2), null, 2)}}",
+        "summary": "=Critical vulnerability detected in {{ $json.meta.repo }}",
+        "description": "=Found {{ $json.counts.critical }} critical issues. Sample:\n\n{{ JSON.stringify($json.critical.slice(0, 2), null, 2) }}",
         "issueType": "Bug"
       },
       "id": "Jira_Create_Ticket",
       "name": "Create Jira Ticket",
       "type": "n8n-nodes-base.jira",
       "typeVersion": 1,
-      "position": [1000, 20]
+      "position": [
+        1000,
+        160
+      ],
+      "notesInFlow": true,
+      "notes": "Select your Jira credential, project and issue type after importing"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MCP_SERVER_URL }}/action/triggerN8nWebhook",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.MCP_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ url: $env.N8N_REMEDIATION_WEBHOOK, payload: { type: 'remediate-highs', issues: $json.high.slice(0, 5), repo: $json.meta.repo } }) }}",
+        "options": {}
+      },
+      "id": "MCP_Trigger_Remediation",
+      "name": "MCP Trigger Remediation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        400
+      ]
     }
   ],
   "connections": {
     "Snyk Webhook": {
-      "main": [[{ "node": "Parse & Split", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Parse & Split",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Parse & Split": {
       "main": [
-        [{ "node": "Any Critical?", "type": "main", "index": 0 }],
-        [{ "node": "Slack Notify", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Any Critical?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack Notify",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Any High?",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Any Critical?": {
       "main": [
-        [{ "node": "MCP Create Issue", "type": "main", "index": 0 }],
-        [{ "node": "MCP Trigger Remediation", "type": "main", "index": 0 }],
-        [{ "node": "Create Jira Ticket", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "MCP Create Issue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Create Jira Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Any High?": {
+      "main": [
+        [
+          {
+            "node": "MCP Trigger Remediation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
       ]
     }
   },
